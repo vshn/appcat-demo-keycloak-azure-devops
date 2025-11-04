@@ -1,0 +1,64 @@
+{{- $customization_tag := .Values.env.CI_COMMIT_REF_SLUG }}
+{{- if eq .Values.environment "test" }}
+ {{- $customization_tag = .Values.env.CI_COMMIT_SHA }}
+{{- end }}
+---
+apiVersion: vshn.appcat.vshn.io/v1
+kind: VSHNKeycloak
+metadata:
+  name: keycloak-{{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  parameters:
+    maintenance:
+      dayOfWeek: wednesday
+      timeOfDay: "23:42:18"
+    monitoring:
+      email: {{ .Values.env.MONITORING_EMAIL }}
+    service:
+      customConfigurationRef: keycloak-config
+      customizationImage:
+        image: {{ .Values.env.REGISTRY }}/{{ .Values.env.NAMESPACE }}/keycloak-customization:{{ $customization_tag }}
+        imagePullSecretRef:
+          name: appflow-deployer-pull-secret
+          namespace: {{ .Release.Namespace }}
+      fqdn: {{ .Values.env.FQDN }}
+      postgreSQLParameters:
+        encryption:
+          enabled: true
+        service:
+          majorVersion: "17"
+        monitoring:
+          email: {{ .Values.env.MONITORING_EMAIL }}
+        instances: {{ .Values.instances }}
+      version: {{ .Values.version | quote }}
+    size:
+      plan: standard-2
+  writeConnectionSecretToRef:
+    name: keycloak-creds
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: keycloak-config
+  namespace: {{ .Release.Namespace }}
+data:
+  prod-app.json: |
+    {
+      "enabled": true,
+      "realm": "prod-app"
+    }
+  prod-app-2.json: |
+    {
+      "enabled": true,
+      "realm": "prod-app-2"
+    }
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: appflow-deployer-pull-secret
+  namespace: {{ .Release.Namespace }}
+type: kubernetes.io/dockercfg
+data:
+  .dockercfg: {{ .Values.env.PULL_DOCKERCONFIGJSON | b64enc }}

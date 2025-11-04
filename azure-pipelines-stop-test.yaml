@@ -1,0 +1,38 @@
+# This pipeline should be manually triggered when you want to stop/uninstall the test environment
+# Azure DevOps doesn't have a direct equivalent to GitHub's "delete" trigger
+
+trigger: none
+
+pr: none
+
+variables:
+  - group: test
+  - name: KUBECONFIG
+    value: /tmp/github-ci.kubeconfig
+
+stages:
+  - stage: Stop
+    displayName: 'Stop Test Environment'
+    jobs:
+      - job: StopTest
+        displayName: 'Uninstall Helm Release'
+        pool:
+          vmImage: 'ubuntu-latest'
+        steps:
+          - checkout: self
+
+          - bash: |
+              echo -n '$(KUBECONFIG_TEST)' > "$(KUBECONFIG)"
+            displayName: 'Setup Kubeconfig'
+
+          - bash: |
+              echo "##vso[task.setvariable variable=NAMESPACE]$(yq '.contexts.0.context.namespace' ${KUBECONFIG})"
+            displayName: 'Setup Environment Variables'
+
+          - bash: |
+              cp "${KUBECONFIG}" ".github-ci.kubeconfig"
+              docker run -v "${PWD}:/data" -w /data ghcr.io/appuio/helm:latest /bin/bash -c "cp .github-ci.kubeconfig /tmp/github-ci.kubeconfig; chmod 400 /tmp/github-ci.kubeconfig; /bin/helm uninstall 'test' --namespace '${NAMESPACE}' --kubeconfig /tmp/github-ci.kubeconfig"
+            displayName: 'Helm Chart Stop'
+            env:
+              KUBECONFIG: $(KUBECONFIG)
+              NAMESPACE: $(NAMESPACE)

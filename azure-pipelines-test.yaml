@@ -1,0 +1,76 @@
+trigger:
+  branches:
+    include:
+      - '*'
+
+variables:
+  - group: test
+  - name: KUBECONFIG
+    value: /tmp/github-ci.kubeconfig
+  - name: REGISTRY
+    value: registry.cloudscale-lpg-2.appuio.cloud
+  - name: TEST_DOMAIN
+    value: apps.cloudscale-lpg-2.appuio.cloud
+  - name: CI_COMMIT_SHA
+    value: $(Build.SourceVersion)
+
+stages:
+  - stage: Build
+    displayName: 'Build and Deploy to Test'
+    jobs:
+      - job: BuildAndDeploy
+        displayName: 'Build and Deploy'
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          - bash: |
+              echo -n '$(KUBECONFIG_TEST)' > "${KUBECONFIG}"
+            displayName: 'Setup Kubeconfig'
+
+          - bash: |
+              echo "##vso[task.setvariable variable=NAMESPACE]$(yq '.contexts.0.context.namespace' ${KUBECONFIG})"
+              REF="$(echo '$(Build.SourceBranchName)')"
+              CI_COMMIT_REF_SLUG=$(echo "${REF}" | sed -e 's/.*/\L&/' -e 's/[^a-z0-9]/-/g' -e 's/^[0-9-]*//' -e 's/-*$//' -e 's/-\+/-/g')
+              echo "##vso[task.setvariable variable=CI_COMMIT_REF_SLUG]${CI_COMMIT_REF_SLUG}"
+              CI_PROJECT_NAME=$(echo '$(Build.Repository.Name)' | sed -e 's/^[^\/]\+\///')
+              echo "##vso[task.setvariable variable=CI_PROJECT_NAME]${CI_PROJECT_NAME}"
+            displayName: 'Setup Environment Variables'
+
+          - bash: |
+              yq '.users.0.user.token' "${KUBECONFIG}" | docker login -u appflow-deployer --password-stdin '$(REGISTRY)'
+            displayName: 'Docker Login'
+
+          - task: Docker@2
+            displayName: 'Build and Push Docker Image'
+            inputs:
+              command: buildAndPush
+              repository: '$(REGISTRY)/$(NAMESPACE)/keycloak-customization'
+              tags: '$(CI_COMMIT_SHA)'
+              Dockerfile: 'Dockerfile'
+
+          - bash: |
+              export PULL_DOCKERCONFIGJSON=$(cat ~/.docker/config.json)
+              
+              cd "helm"
+              jq -n '.env=(env | with_entries(select(.key | startswith("KUBECONFIG_") | not)))' > env.yaml
+              
+              jq '.env | keys' env.yaml || echo "No env keys"
+              
+              cp "${KUBECONFIG}" ".github-ci.kubeconfig"
+              docker run -v "${PWD}:/data" -w /data ghcr.io/appuio/helm:latest /bin/bash -c "cp .github-ci.kubeconfig /tmp/github-ci.kubeconfig; chmod 400 /tmp/github-ci.kubeconfig; /bin/helm dependency update .; HELM_DIFF_USE_UPGRADE_DRY_RUN=true /bin/helm diff upgrade 'test' . --namespace '${NAMESPACE}' --values 'values.test.yaml' --values 'env.yaml' --kubeconfig /tmp/github-ci.kubeconfig --allow-unreleased"
+            displayName: 'Helm Chart Preview'
+            env:
+              NAMESPACE: $(NAMESPACE)
+
+          - bash: |
+              export PULL_DOCKERCONFIGJSON=$(cat ~/.docker/config.json)
+              cd "helm"
+              jq -n '.env=(env | with_entries(select(.key | startswith("KUBECONFIG_") | not)))' > env.yaml
+              
+              cp "${KUBECONFIG}" ".github-ci.kubeconfig"
+              docker run -v "${PWD}:/data" -w /data ghcr.io/appuio/helm:latest /bin/bash -c "cp .github-ci.kubeconfig /tmp/github-ci.kubeconfig; chmod 400 /tmp/github-ci.kubeconfig; /bin/helm dependency update .; /bin/helm upgrade --install 'test' . --namespace '${NAMESPACE}' --values 'values.test.yaml' --values 'env.yaml' --kubeconfig /tmp/github-ci.kubeconfig"
+            displayName: 'Helm Chart Deploy'
+            env:
+              NAMESPACE: $(NAMESPACE)

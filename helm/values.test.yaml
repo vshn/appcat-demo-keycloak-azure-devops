@@ -1,0 +1,3 @@
+environment: test
+instances: 1
+version: 26
